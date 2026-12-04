@@ -1,4 +1,4 @@
-export {};
+import { avatarLetter } from "./presentation";
 type Event = {
 	seq: number;
 	type: string;
@@ -27,10 +27,17 @@ let socket: WebSocket | undefined;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let reconnectAttempts = 0;
 let syncQueue: Promise<void> = Promise.resolve();
+let roomEpoch = 0;
+const workspace = element("workspace");
+const transcript = element("transcript");
+const phone = matchMedia("(max-width: 650px)");
+const overlayDetails = matchMedia("(max-width: 940px)");
+const details = element("details");
+const list = element("room-list");
 let pending: { text: string; action: string; request_id: string } | undefined;
 
-async function api(action: string, data: unknown = {}): Promise<Result> {
-	const response = await fetch(`/api/rooms/${room}/${action}`, {
+async function api(action: string, data: unknown = {}, target = room): Promise<Result> {
+	const response = await fetch(`/api/rooms/${target}/${action}`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json", "X-Iruba-Seat-Key": seatKey },
 		body: JSON.stringify(data),
@@ -42,7 +49,17 @@ async function api(action: string, data: unknown = {}): Promise<Result> {
 	return response.json();
 }
 
+function avatar(label: string, kind: string) {
+	const icon = document.createElement("span");
+	icon.className = "avatar";
+	icon.setAttribute("aria-hidden", "true");
+	icon.dataset.kind = kind;
+	icon.textContent = avatarLetter(label);
+	return icon;
+}
+
 function render(result: Result) {
+	const nearBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 100;
 	for (const event of result.events) {
 		if (event.seq <= cursor) continue;
 		const item = document.createElement("li");
@@ -50,12 +67,15 @@ function render(result: Result) {
 		const meta = document.createElement("div");
 		meta.className = "event-meta";
 		const author = document.createElement("strong");
-		author.textContent = `${event.seat.label} · ${event.seat.kind === "human" ? "人間" : "AI"}`;
+		author.textContent = event.seat.label;
+		const kind = document.createElement("span");
+		kind.className = "kind";
+		kind.textContent = event.seat.kind === "human" ? "人間" : "AI";
 		const time = document.createElement("time");
 		time.dateTime = event.at;
 		time.textContent = `${new Date(event.at).toLocaleString("ja-JP")} · #${event.seq}`;
-		meta.append(author, time);
-		item.append(meta);
+		meta.append(author, kind, time);
+		item.append(avatar(event.seat.label, event.seat.kind), meta);
 		const text = document.createElement("p");
 		if (event.type === "post" || event.type === "task")
 			text.textContent = `${event.type === "task" ? "タスク: " : ""}${event.data.text}`;
@@ -112,7 +132,11 @@ function render(result: Result) {
 		select.replaceChildren(new Option("未任命", ""));
 		for (const participant of result.participants) {
 			const item = document.createElement("li");
-			item.textContent = `${participant.label} (${participant.kind === "human" ? "人間" : "AI"})`;
+			item.append(
+				avatar(participant.label, participant.kind),
+				participant.label,
+				participant.kind === "human" ? " · 人間" : " · AI",
+			);
 			element("participants").append(item);
 			select.add(new Option(participant.label, participant.id));
 		}
@@ -120,17 +144,20 @@ function render(result: Result) {
 		element("leader-status").textContent =
 			`leader: ${result.participants.find((participant) => participant.id === result.leader)?.label ?? "未任命"}`;
 	}
+	if (nearBottom) transcript.scrollTop = transcript.scrollHeight;
 }
 
 function sync() {
 	const currentRoom = room;
+	const epoch = roomEpoch;
 	syncQueue = syncQueue
 		.catch(() => {})
 		.then(async () => {
+			if (epoch !== roomEpoch) return;
 			let result: Result;
 			do {
-				result = await api("read", { after_seq: cursor });
-				if (room !== currentRoom) return;
+				result = await api("read", { after_seq: cursor }, currentRoom);
+				if (epoch !== roomEpoch) return;
 				render(result);
 			} while (result.has_more);
 		});
@@ -177,19 +204,35 @@ function openSocket() {
 	};
 }
 
-async function enterRoom() {
+async function enterRoom(nextRoom: string) {
 	closeSocket();
-	await syncQueue.catch(() => {});
-	room = element<HTMLSelectElement>("room").value;
+	const epoch = ++roomEpoch;
+	syncQueue = Promise.resolve();
+	connection.textContent = "接続しています…";
+	const joined = await api("join", { after_seq: 0 }, nextRoom);
+	if (epoch !== roomEpoch) return;
+	if (room !== nextRoom) {
+		message.value = "";
+		pending = undefined;
+	}
+	room = nextRoom;
 	cursor = 0;
 	element("events").replaceChildren();
 	element("conversation").textContent = room;
-	const joined = await api("join", { after_seq: 0 });
+	element("empty").hidden = false;
+	for (const button of list.querySelectorAll<HTMLButtonElement>("button")) {
+		if (button.value === room) button.setAttribute("aria-current", "page");
+		else button.removeAttribute("aria-current");
+	}
 	render(joined);
 	if (joined.has_more) await sync();
+	if (epoch !== roomEpoch) return;
 	element("entry").hidden = true;
-	element("workspace").hidden = false;
+	workspace.hidden = false;
 	element("appoint").hidden = identity.kind !== "human";
+	setDrawer();
+	transcript.scrollTop = transcript.scrollHeight;
+	element("conversation").focus({ preventScroll: true });
 	openSocket();
 }
 
@@ -210,24 +253,78 @@ element<HTMLFormElement>("connect").addEventListener("submit", (event) => {
 		identity = await response.json();
 		element("identity").textContent =
 			`${identity.label} · ${identity.kind === "human" ? "人間" : "AI"}`;
-		element<HTMLSelectElement>("room").replaceChildren(
-			...identity.rooms.map((name) => new Option(name, name)),
+		list.replaceChildren(
+			...identity.rooms.map((name) => {
+				const button = document.createElement("button");
+				button.type = "button";
+				button.className = "room-button";
+				button.textContent = `# ${name}`;
+				button.value = name;
+				button.addEventListener("click", () => run(() => enterRoom(name)));
+				return button;
+			}),
 		);
-		await enterRoom();
+		if (!identity.rooms[0]) throw new Error("入れる部屋がありません。");
+		await enterRoom(identity.rooms[0]);
 		element<HTMLInputElement>("seat-key").value = "";
-		status.textContent = "部屋に接続しました。";
 	});
 });
 
-element<HTMLFormElement>("choose-room").addEventListener("submit", (event) => {
-	event.preventDefault();
-	run(enterRoom);
+function setDrawer(which?: "rooms" | "details") {
+	if (which) workspace.dataset.drawer = which;
+	else delete workspace.dataset.drawer;
+	const roomsOpen = which === "rooms";
+	element("rooms-open").setAttribute("aria-expanded", String(roomsOpen));
+	element("backdrop").hidden = !which;
+	if (overlayDetails.matches) details.hidden = which !== "details";
+	element("details-toggle").setAttribute("aria-expanded", String(!details.hidden));
+	element("room-sidebar").inert = phone.matches && !roomsOpen;
+}
+function closeDrawer() {
+	const from = workspace.dataset.drawer;
+	setDrawer();
+	if (from) element(from === "rooms" ? "rooms-open" : "details-toggle").focus();
+}
+overlayDetails.addEventListener("change", () => {
+	details.hidden = overlayDetails.matches;
+	setDrawer();
 });
+phone.addEventListener("change", () => setDrawer());
+details.hidden = overlayDetails.matches;
+setDrawer();
+element("rooms-open").addEventListener("click", () => {
+	setDrawer("rooms");
+	(list.querySelector<HTMLElement>('[aria-current="page"]') ?? element("rooms-close")).focus();
+});
+element("rooms-close").addEventListener("click", closeDrawer);
+element("backdrop").addEventListener("click", closeDrawer);
+element("details-toggle").addEventListener("click", () => {
+	if (overlayDetails.matches) {
+		if (workspace.dataset.drawer === "details") closeDrawer();
+		else {
+			setDrawer("details");
+			element("details-close").focus();
+		}
+	} else {
+		details.hidden = !details.hidden;
+		element("details-toggle").setAttribute("aria-expanded", String(!details.hidden));
+	}
+});
+element("details-close").addEventListener("click", () => {
+	details.hidden = true;
+	closeDrawer();
+	element("details-toggle").focus();
+});
+window.addEventListener("keydown", (event) => {
+	if (event.key === "Escape" && workspace.dataset.drawer) closeDrawer();
+});
+
 async function submit(action: string) {
 	if (!message.reportValidity()) return;
 	if (!pending || pending.text !== message.value || pending.action !== action)
 		pending = { text: message.value, action, request_id: crypto.randomUUID() };
 	const draft = pending;
+	const epoch = roomEpoch;
 	const buttons = document.querySelectorAll<HTMLButtonElement>("#compose button");
 	buttons.forEach((button) => {
 		button.disabled = true;
@@ -235,6 +332,7 @@ async function submit(action: string) {
 	message.readOnly = true;
 	try {
 		await api(action, { text: draft.text, request_id: draft.request_id });
+		if (epoch !== roomEpoch) return;
 		message.value = "";
 		pending = undefined;
 		status.textContent = action === "post" ? "投稿しました。" : "タスクを作成しました。";
@@ -264,8 +362,9 @@ element<HTMLFormElement>("appoint").addEventListener("submit", (event) => {
 element("reconnect").addEventListener("click", () =>
 	run(async () => {
 		reconnectAttempts = 0;
+		const epoch = roomEpoch;
 		await sync();
-		openSocket();
+		if (epoch === roomEpoch) openSocket();
 	}),
 );
 element("disconnect").addEventListener("click", () => {

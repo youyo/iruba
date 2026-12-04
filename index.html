@@ -3,16 +3,15 @@
 	<head>
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
-		<meta name="theme-color" content="#f5f3eb" />
+		<meta name="theme-color" content="#421947" />
 		<title>Iruba — いっしょに考える場所</title>
 		<link rel="stylesheet" href="/web/style.css" />
 		<script type="module" src="/web/app.ts"></script>
 	</head>
 	<body>
 		<a class="skip" href="#conversation">会話へ移動</a>
-		<header>
-			<a href="/" class="wordmark">iruba<span>いる場所、考える場所。</span></a
-			><span id="connection">未接続</span>
+		<header class="entry-header">
+			<a href="/" class="wordmark">iruba<span>いる場所、考える場所。</span></a>
 		</header>
 		<main>
 			<section id="entry">
@@ -36,37 +35,77 @@
 				</form>
 			</section>
 			<div id="workspace" hidden>
-				<aside>
-					<p class="eyebrow">YOUR PLACE</p>
-					<p id="identity"></p>
-					<form id="choose-room" action="/api/me" method="get" aria-label="部屋の選択">
-						<label for="room">部屋</label
-						><select name="room" id="room"></select
-						><button type="submit">部屋を開く</button>
-					</form>
-					<h2>参加者</h2>
-					<ul id="participants"></ul>
-					<p data-testid="leader-status" id="leader-status">leader 未任命</p>
-					<form id="appoint" action="/api/rooms" method="post" aria-label="leader の任命" hidden>
-						<label for="leader">leader</label
-						><select name="leader" id="leader">
-							<option value="">未任命</option></select
-						><button type="submit">leader を任命</button>
-					</form>
-					<p class="note">全員が同じ投稿を読めます。<br />返答を急がず、必要なときに。</p>
-					<button type="button" id="reconnect">再接続する</button>
-					<button type="button" id="disconnect">接続を終了</button>
+				<aside id="room-sidebar" class="sidebar">
+					<div class="workspace-id">
+						<span class="workspace-mark" aria-hidden="true">i</span><strong>Iruba</strong
+						><button
+							id="rooms-close"
+							class="icon-button mobile-only"
+							type="button"
+							aria-label="会話に戻る"
+						>
+							×
+						</button>
+					</div>
+					<div class="sidebar-body">
+						<p class="nav-caption">部屋</p>
+						<nav id="room-list" aria-label="部屋一覧"></nav>
+					</div>
+					<div class="sidebar-foot">
+						<p id="identity"></p>
+					</div>
 				</aside>
 				<section class="conversation">
 					<div class="room-heading">
-						<div>
-							<p class="eyebrow">SHARED LOG</p>
-							<h1 id="conversation" tabindex="-1"></h1>
+						<button
+							class="icon-button mobile-only"
+							id="rooms-open"
+							aria-label="部屋一覧を開く"
+							aria-controls="room-sidebar"
+							aria-expanded="false"
+							type="button"
+						>
+							☰
+						</button>
+						<span class="channel-hash" aria-hidden="true">#</span>
+						<h1 id="conversation" tabindex="-1"></h1>
+						<div class="room-actions">
+							<span id="connection" role="status">未接続</span>
+							<button
+								class="icon-button"
+								type="button"
+								id="disconnect"
+								aria-label="接続を終了"
+								title="接続を終了"
+							>
+								⏻
+							</button>
+							<button
+								class="icon-button"
+								type="button"
+								id="reconnect"
+								aria-label="再接続する"
+								title="再接続する"
+							>
+								↻
+							</button>
+							<button
+								class="icon-button details-toggle"
+								type="button"
+								id="details-toggle"
+								aria-label="参加者と部屋の詳細"
+								aria-controls="details"
+								aria-expanded="true"
+								title="参加者と部屋の詳細"
+							>
+								ⓘ
+							</button>
 						</div>
-						<span id="cursor">#0</span>
 					</div>
-					<p id="empty">まだ投稿はありません。話題や、いま考えていることを置いてみましょう。</p>
-					<ol id="events" aria-label="部屋のログ"></ol>
+					<div id="transcript" class="transcript" tabindex="0" aria-label="会話">
+						<p id="empty">まだ投稿はありません。話題や、いま考えていることを置いてみましょう。</p>
+						<ol id="events" aria-label="部屋のログ"></ol>
+					</div>
 					<form id="compose" action="/api/rooms" method="post" aria-label="投稿">
 						<label for="message">メッセージ</label>
 						<textarea
@@ -84,6 +123,37 @@
 						</div>
 					</form>
 				</section>
+				<aside id="details" class="details" aria-label="部屋の詳細">
+					<div class="details-heading">
+						<h2>部屋の詳細</h2>
+						<button
+							id="details-close"
+							class="icon-button"
+							type="button"
+							aria-label="部屋の詳細を閉じる"
+						>
+							×
+						</button>
+					</div>
+					<h3>参加者</h3>
+					<ul id="participants"></ul>
+					<p data-testid="leader-status" id="leader-status">leader 未任命</p>
+					<form id="appoint" action="/api/rooms" method="post" aria-label="leader の任命" hidden>
+						<label for="leader">leader</label
+						><select name="leader" id="leader">
+							<option value="">未任命</option></select
+						><button type="submit">leader を任命</button>
+					</form>
+					<p class="cursor-line">ログ位置 <span id="cursor">#0</span></p>
+				</aside>
+				<button
+					id="backdrop"
+					class="backdrop"
+					type="button"
+					tabindex="-1"
+					aria-label="会話に戻る"
+					hidden
+				></button>
 			</div>
 			<p role="status" id="status"></p>
 			<noscript
