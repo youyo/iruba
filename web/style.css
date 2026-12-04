@@ -532,6 +532,12 @@ body:has(#workspace:not([hidden])) #status:not(:empty) {
 	#message {
 		font-size: 16px;
 	}
+	.entry-header {
+		padding-top: calc(0.85rem + env(safe-area-inset-top));
+	}
+	footer {
+		padding-bottom: calc(0.8rem + env(safe-area-inset-bottom));
+	}
 	#compose {
 		margin-inline: 0.55rem;
 	}
