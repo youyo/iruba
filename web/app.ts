@@ -14,6 +14,19 @@ const details = element("details");
 const list = element("room-list");
 const displayName = element<HTMLInputElement>("display-name");
 displayName.value = sessionStorage.getItem("iruba-name") ?? "";
+// iOS can resize the visual viewport (e.g. keyboard) without changing 100dvh.
+const viewport = window.visualViewport;
+function fitPhoneViewport() {
+	if (!phone.matches || !viewport || Math.abs(viewport.scale - 1) > 0.02) {
+		workspace.style.removeProperty("--phone-viewport-height");
+		return;
+	}
+	workspace.style.setProperty("--phone-viewport-height", `${Math.floor(viewport.height)}px`);
+}
+viewport?.addEventListener("resize", fitPhoneViewport);
+phone.addEventListener("change", fitPhoneViewport);
+window.addEventListener("pageshow", fitPhoneViewport);
+fitPhoneViewport();
 let label = "";
 let room = "";
 let participant = "";

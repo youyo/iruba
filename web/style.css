@@ -515,9 +515,29 @@ body:has(#workspace:not([hidden])) #status:not(:empty) {
 	}
 }
 @media (max-width: 650px) {
+	html:has(#workspace:not([hidden])),
+	body:has(#workspace:not([hidden])) {
+		overflow: hidden;
+		overscroll-behavior: none;
+	}
 	#workspace,
 	#workspace:has(#details[hidden]) {
 		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: minmax(0, 1fr);
+		height: var(--phone-viewport-height, 100dvh);
+		padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+			env(safe-area-inset-left);
+	}
+	input,
+	#message {
+		font-size: 16px;
+	}
+	#compose {
+		margin-inline: 0.55rem;
+	}
+	.room-heading {
+		padding-inline: 0.45rem;
+		gap: 0.35rem;
 	}
 	.mobile-only {
 		display: inline-grid;
@@ -529,7 +549,7 @@ body:has(#workspace:not([hidden])) #status:not(:empty) {
 	#room-sidebar {
 		display: none;
 		position: fixed;
-		inset: 0.6rem auto 0 0;
+		inset: env(safe-area-inset-top) auto env(safe-area-inset-bottom) env(safe-area-inset-left);
 		width: min(85vw, 18rem);
 		z-index: 5;
 	}
@@ -547,6 +567,9 @@ body:has(#workspace:not([hidden])) #status:not(:empty) {
 	}
 	#connection {
 		max-width: 4.5rem;
+	}
+	.details {
+		inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) auto;
 	}
 	#compose-help {
 		flex-basis: 100%;

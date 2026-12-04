@@ -77,3 +77,29 @@ for (const mobile of [false, true]) {
 		);
 	});
 }
+
+test("狭いスマホで入力時も投稿ボタンが表示領域に収まる", async ({ page, request }) => {
+	const room = "fixture-phone-" + crypto.randomUUID().slice(0, 8);
+	await request.post("/api/rooms", { data: { room } });
+	await page.setViewportSize({ width: 320, height: 680 });
+	await page.goto("/");
+	await page.getByLabel("表示名").fill("モバイル試験");
+	await page.getByRole("button", { name: "ワークスペースに入る" }).click();
+	await page.getByRole("button", { name: "部屋一覧を開く" }).click();
+	await page.getByRole("button", { name: "# " + room }).click();
+	const message = page.getByLabel("メッセージ");
+	await message.focus();
+	expect(
+		await message.evaluate((item) => parseFloat(getComputedStyle(item).fontSize)),
+	).toBeGreaterThanOrEqual(16);
+	await page.evaluate(() => {
+		const viewport = window.visualViewport!;
+		Object.defineProperty(viewport, "height", { configurable: true, value: 350 });
+		viewport.dispatchEvent(new Event("resize"));
+	});
+	const post = page.getByRole("button", { name: "投稿する" });
+	await expect
+		.poll(async () => (await post.boundingBox())!.y + (await post.boundingBox())!.height)
+		.toBeLessThanOrEqual(350);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+});
