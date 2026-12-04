@@ -1,15 +1,5 @@
 import type { Room } from "./room";
 
-export interface Seat {
-	id: string;
-	label: string;
-	kind: "human" | "agent";
-	subject: string;
-	keyHash: string;
-	rooms: string[];
-	canCreate: boolean;
-}
-
 export interface Env {
 	ROOMS: DurableObjectNamespace<Room>;
 	ASSETS: Fetcher;
@@ -17,22 +7,27 @@ export interface Env {
 	ACCESS_ISSUER?: string;
 	ACCESS_AUD?: string;
 	CANONICAL_ORIGIN?: string;
-	SEATS?: string;
 }
+
+export type Participant = {
+	id: string;
+	label: string;
+	kind: "human" | "agent";
+};
 
 export interface Event {
 	seq: number;
-	type: string;
-	seat: { id: string; label: string; kind: "human" | "agent" };
+	type: "post";
+	seat: Participant;
 	at: string;
-	data: {
-		text?: string;
-		mentions?: string[];
-		task_seq?: number;
-		owner?: string;
-		seat_id?: string | null;
-	};
+	data: { text: string; mentions: string[] };
 }
+
+export type RoomInfo = {
+	room: string;
+	created_at: number;
+	expires_at: number;
+};
 
 export interface Result {
 	error?: string;
@@ -40,9 +35,7 @@ export interface Result {
 	events: Event[];
 	cursor: number;
 	has_more: boolean;
-	leader?: string | null;
-	participants?: Event["seat"][];
+	participants?: Participant[];
+	participant_id?: string;
 	event?: Event;
-	claimed?: boolean;
-	owner?: string;
 }
