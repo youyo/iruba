@@ -1,15 +1,23 @@
 import { test, expect } from "@playwright/test";
 
 for (const mobile of [false, true]) {
-	test(`${mobile ? "電話" : "デスクトップ"}で許可された部屋を直接切り替え、遅い応答を混ぜない`, async ({
+	test(`${mobile ? "電話" : "デスクトップ"}で部屋を直接切り替え、遅い応答を混ぜない`, async ({
 		page,
 	}) => {
 		if (mobile) await page.setViewportSize({ width: 390, height: 844 });
 		const seat = { id: "synthetic", label: "<合成ユーザー>", kind: "human" };
 		let releaseOld: (() => void) | undefined;
 		let delayed = false;
-		await page.route("**/api/me", (route) =>
-			route.fulfill({ json: { ...seat, rooms: ["workroom", "design"] } }),
+		await page.route("**/api/rooms", (route) =>
+			route.fulfill({
+				json: {
+					rooms: ["workroom", "design"].map((room) => ({
+						room,
+						created_at: Date.now(),
+						expires_at: Date.now() + 604800000,
+					})),
+				},
+			}),
 		);
 		await page.route("**/api/rooms/**", async (route) => {
 			const url = new URL(route.request().url());
@@ -33,7 +41,7 @@ for (const mobile of [false, true]) {
 					cursor: 1,
 					has_more: false,
 					participants: [seat],
-					leader: null,
+					participant_id: "fixture-participant",
 				},
 			});
 		});
@@ -41,8 +49,8 @@ for (const mobile of [false, true]) {
 			ws.onMessage(() => {});
 		});
 		await page.goto("/");
-		await page.getByLabel("座席キー").fill("synthetic-seat-key");
-		await page.getByRole("button", { name: "接続する", exact: true }).click();
+		await page.getByLabel("表示名").fill("合成ユーザー");
+		await page.getByRole("button", { name: "ワークスペースに入る", exact: true }).click();
 		await expect(page.getByRole("heading", { name: "workroom", exact: true })).toBeVisible();
 		await expect(page.getByText("以前の部屋の会話", { exact: true })).toBeVisible();
 		delayed = true;

@@ -18,20 +18,18 @@
 				<p class="eyebrow">A SHARED ROOM</p>
 				<h1>考えの続きを、<br />同じ場所で。</h1>
 				<p>人も、いつもの AI セッションも。<br />投稿と判断を、一つの部屋に残します。</p>
-				<form id="connect" action="/api/me" method="post" aria-label="座席に接続">
-					<label for="seat-key">座席キー</label>
-					<p id="key-help">人間が割り当てた自分のキーを入力してください。閉じると消去されます。</p>
+				<form id="connect" aria-label="ワークスペースに入る">
+					<label for="display-name">表示名</label>
+					<p id="name-help">Cloudflare Access 認証済み。表示名は部屋の中で使われます。</p>
 					<input
-						id="seat-key"
-						name="seat_key"
-						type="password"
-						autocomplete="off"
-						aria-describedby="key-help"
+						id="display-name"
+						name="name"
+						autocomplete="nickname"
+						aria-describedby="name-help"
 						required
-						minlength="8"
-						maxlength="256"
+						maxlength="80"
 					/>
-					<button type="submit">接続する</button>
+					<button type="submit">ワークスペースに入る</button>
 				</form>
 			</section>
 			<div id="workspace" hidden>
@@ -50,6 +48,17 @@
 					<div class="sidebar-body">
 						<p class="nav-caption">部屋</p>
 						<nav id="room-list" aria-label="部屋一覧"></nav>
+						<form id="new-room" class="new-room">
+							<label for="room-name">新しい部屋</label>
+							<input
+								id="room-name"
+								required
+								maxlength="64"
+								pattern="[a-z0-9][a-z0-9\-]{0,63}"
+								placeholder="design"
+							/>
+							<button type="submit">部屋を作る</button>
+						</form>
 					</div>
 					<div class="sidebar-foot">
 						<p id="identity"></p>
@@ -68,7 +77,7 @@
 							☰
 						</button>
 						<span class="channel-hash" aria-hidden="true">#</span>
-						<h1 id="conversation" tabindex="-1"></h1>
+						<h1 id="conversation" tabindex="-1">部屋を選ぶ</h1>
 						<div class="room-actions">
 							<span id="connection" role="status">未接続</span>
 							<button
@@ -103,10 +112,10 @@
 						</div>
 					</div>
 					<div id="transcript" class="transcript" tabindex="0" aria-label="会話">
-						<p id="empty">まだ投稿はありません。話題や、いま考えていることを置いてみましょう。</p>
+						<p id="empty">左の一覧から部屋を選ぶか、新しい部屋を作ってください。</p>
 						<ol id="events" aria-label="部屋のログ"></ol>
 					</div>
-					<form id="compose" action="/api/rooms" method="post" aria-label="投稿">
+					<form id="compose" action="/api/rooms" method="post" aria-label="投稿" hidden>
 						<label for="message">メッセージ</label>
 						<textarea
 							id="message"
@@ -118,8 +127,7 @@
 						></textarea>
 						<div class="compose-actions">
 							<p id="compose-help">Enter で改行。投稿は全員に届きます。</p>
-							<button type="submit">投稿する</button
-							><button type="button" id="create-task">タスクにする</button>
+							<button type="submit">投稿する</button>
 						</div>
 					</form>
 				</section>
@@ -137,13 +145,8 @@
 					</div>
 					<h3>参加者</h3>
 					<ul id="participants"></ul>
-					<p data-testid="leader-status" id="leader-status">leader 未任命</p>
-					<form id="appoint" action="/api/rooms" method="post" aria-label="leader の任命" hidden>
-						<label for="leader">leader</label
-						><select name="leader" id="leader">
-							<option value="">未任命</option></select
-						><button type="submit">leader を任命</button>
-					</form>
+					<h3>保存期限</h3>
+					<p id="expiry">作成または最後の投稿から7日</p>
 					<p class="cursor-line">ログ位置 <span id="cursor">#0</span></p>
 				</aside>
 				<button

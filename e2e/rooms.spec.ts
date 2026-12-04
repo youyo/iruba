@@ -3,219 +3,164 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 const origin = `http://127.0.0.1:${process.env.IRUBA_E2E_PORT || "4173"}`;
-const room = "workroom";
-const humanKey = "fixture-human-key";
-const agentKey = "fixture-agent-key";
-
-test.beforeEach(async ({ request }) => {
-	for (const key of [humanKey, agentKey]) {
-		const response = await request.post("/api/rooms/workroom/join", {
-			headers: { "X-Iruba-Seat-Key": key },
-			data: {},
-		});
-		expect(response.ok()).toBe(true);
-	}
-});
-
-test("標準 MCP SDK から二者が参加・投稿・再送・claim できる", async () => {
-	const clients = [humanKey, agentKey].map((key) => ({
-		key,
-		client: new Client({ name: "fixture-client", version: "1.0.0" }),
-	}));
-	for (const { client } of clients)
-		await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", origin)));
-	try {
-		for (const { client, key } of clients)
-			expect(
-				(await client.callTool({ name: "join", arguments: { room, seat_key: key } })).isError,
-			).not.toBe(true);
-		const first = clients[0];
-		const second = clients[1];
-		const request_id = crypto.randomUUID();
-		const input = { room, seat_key: first.key, request_id, text: "SDK の共有投稿", mentions: [] };
-		const posted = await first.client.callTool({ name: "post", arguments: input });
-		expect(posted.isError).not.toBe(true);
-		expect(
-			(await first.client.callTool({ name: "post", arguments: input })).structuredContent,
-		).toEqual(posted.structuredContent);
-		const read = await second.client.callTool({
-			name: "read",
-			arguments: { room, seat_key: second.key },
-		});
-		expect(JSON.stringify(read.structuredContent)).toContain("SDK の共有投稿");
-		const task = await first.client.callTool({
-			name: "create_task",
-			arguments: { room, seat_key: first.key, text: "SDK task", request_id: crypto.randomUUID() },
-		});
-		const task_seq = (task.structuredContent as { event: { seq: number } }).event.seq;
-		const claims = await Promise.all(
-			clients.map(
-				async ({ client, key }) =>
-					(
-						await client.callTool({
-							name: "claim_task",
-							arguments: { room, seat_key: key, task_seq, request_id: crypto.randomUUID() },
-						})
-					).structuredContent as { claimed: boolean },
-			),
-		);
-		expect(claims.filter((result) => result.claimed)).toHaveLength(1);
-	} finally {
-		for (const { client } of clients) await client.close();
-	}
-});
-
-test("ブラウザーと MCP が同じログを使い、全投稿・再接続・一度だけの claim を確認する", async ({
-	page,
-	request,
-}) => {
-	await page.goto("/");
-	await page.getByLabel("座席キー").fill(humanKey);
-	await page.getByRole("button", { name: "接続する", exact: true }).click();
-	await expect(page.getByRole("heading", { name: "workroom", exact: true })).toBeVisible();
+const name = () => "fixture-" + crypto.randomUUID().slice(0, 12);
+const open = async () => {
 	const client = new Client({ name: "fixture-client", version: "1.0.0" });
 	await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", origin)));
+	return client;
+};
+
+test("標準 MCP SDK から7ツールを一覧し、AI同士で作成・参加・投稿・読み取り", async () => {
+	const first = await open();
+	const second = await open();
+	const room = name();
 	try {
-		const tools = await client.listTools();
-		expect(tools.tools.map((tool) => tool.name)).toContain("wait_for_messages");
-		const args = { room, seat_key: agentKey };
-		const join = await client.callTool({ name: "join", arguments: { ...args, after_seq: 0 } });
-		expect(join.isError).not.toBe(true);
-		await page.getByLabel("メッセージ").fill("全員で確認しましょう");
-		await page.getByRole("button", { name: "投稿する", exact: true }).click();
-		await expect(page.getByText("全員で確認しましょう", { exact: true })).toBeVisible();
-		const read = await client.callTool({ name: "read", arguments: { ...args, after_seq: 0 } });
-		const history = read.structuredContent as {
-			events: { data: { text?: string }; seq: number }[];
-			cursor: number;
-		};
-		expect(history.events.some((event) => event.data.text === "全員で確認しましょう")).toBe(true);
-		const postArgs = {
-			...args,
-			text: "自発的に調べます",
-			request_id: "fixture-agent-message",
-			mentions: [],
-		};
-		const post = await client.callTool({ name: "post", arguments: postArgs });
-		const retry = await client.callTool({ name: "post", arguments: postArgs });
-		expect(retry.structuredContent).toEqual(post.structuredContent);
-		await expect(page.getByText("自発的に調べます", { exact: true })).toBeVisible();
-		const task = await client.callTool({
-			name: "create_task",
-			arguments: { ...args, text: "資料の確認", request_id: "fixture-task" },
-		});
-		const taskSeq = (task.structuredContent as { event: { seq: number } }).event.seq;
-		const claims = await Promise.all(
-			[agentKey, humanKey].map((seat_key) =>
-				request
-					.post(`/api/rooms/${room}/claim_task`, {
-						headers: { "X-Iruba-Seat-Key": seat_key },
-						data: { task_seq: taskSeq, request_id: `claim-${seat_key}` },
-					})
-					.then((response) => response.json()),
-			),
-		);
-		expect(claims.filter((result) => result.claimed)).toHaveLength(1);
-		const denied = await client.callTool({
-			name: "appoint_leader",
-			arguments: { ...args, seat_id: "agent", request_id: "forged-human" },
-		});
-		expect(denied.isError).toBe(true);
-		await page.getByLabel("leader", { exact: true }).selectOption("agent");
-		await page.getByRole("button", { name: "leader を任命", exact: true }).click();
-		await expect(page.getByTestId("leader-status")).toContainText("協力エージェント");
-		const replay = await client.callTool({
-			name: "join",
-			arguments: { ...args, after_seq: history.cursor },
+		const { tools } = await first.listTools();
+		expect(tools.map((t) => t.name).sort()).toEqual([
+			"create_room",
+			"join",
+			"leave",
+			"list_rooms",
+			"post",
+			"read",
+			"wait",
+		]);
+		expect(JSON.stringify(tools)).not.toContain("seat_key");
+		expect(
+			(await first.callTool({ name: "join", arguments: { room, name: "First" } })).isError,
+		).toBe(true);
+		expect(
+			(await first.callTool({ name: "create_room", arguments: { room } })).structuredContent,
+		).toMatchObject({ room, status: "created" });
+		expect(
+			(await second.callTool({ name: "list_rooms", arguments: {} })).structuredContent,
+		).toMatchObject({ rooms: expect.arrayContaining([expect.objectContaining({ room })]) });
+		const join = await first.callTool({ name: "join", arguments: { room, name: "First" } });
+		const { participant_id } = join.structuredContent as { participant_id: string };
+		const joined = await second.callTool({ name: "join", arguments: { room, name: "Second" } });
+		expect(joined.structuredContent).not.toHaveProperty("participant_id", participant_id);
+		const input = { room, participant_id, text: "SDK の共有投稿", request_id: "fixture-shared" };
+		const posted = await first.callTool({ name: "post", arguments: input });
+		const retry = await first.callTool({ name: "post", arguments: input });
+		expect(posted.isError).not.toBe(true);
+		expect(retry.structuredContent).toEqual(posted.structuredContent);
+		const read = await second.callTool({ name: "read", arguments: { room } });
+		expect(read.structuredContent).toMatchObject({
+			cursor: 1,
+			events: [{ data: { text: input.text } }],
 		});
 		expect(
-			(replay.structuredContent as { events: { seq: number }[] }).events.every(
-				(event) => event.seq > history.cursor,
-			),
+			(await first.callTool({ name: "leave", arguments: { room, participant_id } }))
+				.structuredContent,
+		).toMatchObject({ status: "left" });
+		expect(
+			(await first.callTool({ name: "post", arguments: { ...input, request_id: "left" } })).isError,
 		).toBe(true);
+	} finally {
+		await first.close();
+		await second.close();
+	}
+});
+
+test("ブラウザーで作成し、MCP と投稿を往復して再接続", async ({ page }) => {
+	const room = name();
+	await page.goto("/");
+	await page.getByLabel("表示名").fill("Fixture Web");
+	await page.getByRole("button", { name: "ワークスペースに入る" }).click();
+	await page.getByLabel("新しい部屋").fill(room);
+	await page.getByRole("button", { name: "部屋を作る" }).click();
+	await expect(page.getByRole("heading", { name: room, exact: true })).toBeVisible();
+	const client = await open();
+	try {
+		const join = await client.callTool({ name: "join", arguments: { room, name: "Fixture MCP" } });
+		const { participant_id } = join.structuredContent as { participant_id: string };
+		await page.getByLabel("メッセージ").fill("全員で確認しましょう");
+		await page.getByRole("button", { name: "投稿する" }).click();
+		await expect(page.getByText("全員で確認しましょう", { exact: true })).toBeVisible();
+		expect(
+			(await client.callTool({ name: "read", arguments: { room } })).structuredContent,
+		).toMatchObject({ events: [{ data: { text: "全員で確認しましょう" } }] });
+		expect(
+			(
+				await client.callTool({
+					name: "post",
+					arguments: { room, participant_id, request_id: "fixture-mcp", text: "自発的に調べます" },
+				})
+			).isError,
+		).not.toBe(true);
+		await expect(page.getByText("自発的に調べます", { exact: true })).toBeVisible();
 		await page.reload();
-		await page.getByLabel("座席キー").fill(humanKey);
-		await page.getByRole("button", { name: "接続する", exact: true }).click();
+		await page.getByRole("button", { name: "ワークスペースに入る" }).click();
 		await expect(page.getByText("自発的に調べます", { exact: true })).toHaveCount(1);
-		await page.screenshot({ path: "test-results/room-desktop.png", fullPage: true });
+		await page.getByRole("button", { name: "再接続する" }).click();
+		await expect(page.getByText("接続中", { exact: true })).toBeVisible();
 		await page.setViewportSize({ width: 390, height: 844 });
-		await expect(page.getByLabel("メッセージ")).toBeVisible();
 		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
 			true,
 		);
-		await page.screenshot({ path: "test-results/room-mobile.png", fullPage: true });
-		await page.getByRole("button", { name: "接続を終了", exact: true }).click();
-		await expect(page.getByRole("button", { name: "接続する", exact: true })).toBeVisible();
+		await page.getByRole("button", { name: "接続を終了" }).click();
+		await expect(page.getByRole("button", { name: "ワークスペースに入る" })).toBeVisible();
 	} finally {
 		await client.close();
 	}
 });
 
-test("HTTP 認証・部屋 ACL・偽装・origin・サイズを拒否する", async ({ request }) => {
-	const call = (key: string, path: string, data: unknown, extra: Record<string, string> = {}) =>
-		request.post(path, { headers: { "X-Iruba-Seat-Key": key, ...extra }, data });
-	expect((await call("invalid-key", "/api/rooms/workroom/read", {})).status()).toBe(403);
-	expect((await call(agentKey, "/api/rooms/other-room/read", {})).status()).toBe(403);
+test("HTTP は別 origin・存在しない部屋・なりすまし入力・過大本文を拒否する", async ({
+	request,
+}) => {
+	const room = name();
+	const call = (action: string, data: unknown, headers: Record<string, string> = {}) =>
+		request.post(`/api/rooms/${room}/${action}`, { data, headers });
+	expect((await call("join", { name: "Fixture" })).status()).toBe(404);
 	expect(
 		(
-			await call(agentKey, "/api/rooms/workroom/post", {
-				text: "偽装",
-				request_id: "forged",
-				seat: "human",
+			await request.post("/api/rooms", {
+				data: { room },
+				headers: { Origin: "https://other.example.test" },
 			})
 		).status(),
 	).toBe(403);
+	expect((await request.post("/api/rooms", { data: { room } })).status()).toBe(201);
+	const { participant_id } = await (await call("join", { name: "Fixture" })).json();
 	expect(
 		(
-			await call(
-				humanKey,
-				"/api/rooms/workroom/post",
-				{ text: "x", request_id: "cross" },
-				{ Origin: "https://other.example.test" },
-			)
+			await call("post", { participant_id, text: "偽装", request_id: "forged", kind: "agent" })
 		).status(),
-	).toBe(403);
+	).toBe(400);
 	expect(
 		(
-			await call(humanKey, "/api/rooms/workroom/post", {
-				text: "x".repeat(30_000),
-				request_id: "large",
-			})
+			await call("post", { participant_id, text: "x".repeat(30_000), request_id: "large" })
 		).status(),
 	).toBe(403);
-	const ws = await request.get("/api/rooms/workroom/ws", {
-		headers: { "X-Iruba-Seat-Key": humanKey },
-	});
-	expect(ws.status()).toBe(403);
+	expect((await request.get(`/api/rooms/${room}/ws`)).status()).toBe(403);
 });
 
-test("待機の即時応答・上限・明示停止・55秒 idle を HTTP 入口で確認する", async ({ request }) => {
+test("待機は最新投稿で解除、leave で中止、無活動で55秒 idle", async ({ request }) => {
+	const room = name();
+	await request.post("/api/rooms", { data: { room } });
 	const call = async (action: string, data: unknown) => {
-		const response = await request.post(`/api/rooms/workroom/${action}`, {
-			headers: { "X-Iruba-Seat-Key": agentKey },
-			data,
-			timeout: 60_000,
-		});
-		return { response, body: await response.json() };
+		const response = await request.post(`/api/rooms/${room}/${action}`, { data, timeout: 62_000 });
+		return { status: response.status(), body: await response.json() };
 	};
-	const immediate = await call("wait_for_messages", { after_seq: 0, wait_id: "immediate" });
-	expect(immediate.body.status).toBe("messages");
-	const tail = await call("read", { after_seq: 0 });
-	const waits = ["stop-first", "stop-second"].map((wait_id) =>
-		call("wait_for_messages", { after_seq: tail.body.cursor, wait_id }),
-	);
-	expect((await Promise.race(waits)).response.status()).toBe(403);
-	await call("cancel_wait", { wait_id: "stop-first" });
-	await call("cancel_wait", { wait_id: "stop-second" });
-	const stopped = await Promise.all(waits);
-	expect(
-		stopped
-			.map((result) => String(result.body.status))
-			.sort((left, right) => left.localeCompare(right)),
-	).toEqual(["cancelled", "error"]);
+	const join = async (name: string) => (await call("join", { name })).body.participant_id;
+	const writer = await join("Writer");
+	const participant_id = await join("Listener");
+	const next = call("wait", { participant_id });
+	await call("post", { participant_id: writer, text: "wait test", request_id: "wait-post" });
+	expect((await next).body).toMatchObject({ status: "messages", cursor: 1 });
+	const waits = [
+		call("wait", { participant_id, after_seq: 1 }),
+		call("wait", { participant_id, after_seq: 1 }),
+	];
+	expect((await Promise.race(waits)).status).toBe(400);
+	await call("leave", { participant_id });
+	expect((await Promise.all(waits)).map((result) => result.body.status).sort()).toEqual([
+		"error",
+		"left",
+	]);
+	const second = await join("Listener 2");
 	const start = Date.now();
-	const idle = await call("wait_for_messages", { after_seq: tail.body.cursor, wait_id: "idle" });
-	expect(idle.body.status).toBe("idle");
+	expect((await call("wait", { participant_id: second, after_seq: 1 })).body.status).toBe("idle");
 	expect(Date.now() - start).toBeGreaterThanOrEqual(54_500);
-	expect(Date.now() - start).toBeLessThan(59_500);
+	expect(Date.now() - start).toBeLessThan(60_000);
 });

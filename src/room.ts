@@ -5,7 +5,7 @@ import type { Env, Event, Participant, Result, RoomInfo } from "./types";
 
 type Waiter = { room: string; finish: (status: string) => void };
 type Attachment = { room: string; subject: string; expires: number };
-type Member = Participant & { subject: string };
+type Member = Participant & { subject: string; seen: number };
 const presence = 3 * 60_000;
 const error = (status: string, message: string): Result => ({
 	status,
@@ -196,7 +196,7 @@ export class Room extends DurableObject<Env> {
 				const id = input.participant_id ?? crypto.randomUUID();
 				const existing = this.sql
 					.exec<Member>(
-						"SELECT id,subject,label,kind FROM members_v2 WHERE room=? AND id=?",
+						"SELECT id,subject,label,kind,seen FROM members_v2 WHERE room=? AND id=?",
 						room,
 						id,
 					)
@@ -222,14 +222,15 @@ export class Room extends DurableObject<Env> {
 					kind,
 					now,
 				);
-				this.signal(room);
+				if (!existing || existing.label !== input.name || existing.seen <= now - presence)
+					this.signal(room);
 				return { ...this.read(room, input.after_seq), participant_id: id };
 			}
 			const input = z.strictObject(shapes[action]).parse(raw);
 			const id = input.participant_id;
 			const member = this.sql
 				.exec<Member>(
-					"SELECT id,subject,label,kind FROM members_v2 WHERE room=? AND id=? AND subject=? AND kind=?",
+					"SELECT id,subject,label,kind,seen FROM members_v2 WHERE room=? AND id=? AND subject=? AND kind=?",
 					room,
 					id,
 					subject,
