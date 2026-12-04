@@ -6,6 +6,7 @@ const status = element("status");
 const connection = element("connection");
 const message = element<HTMLTextAreaElement>("message");
 const composer = element<HTMLFormElement>("compose");
+const postMessage = element<HTMLButtonElement>("post-message");
 const workspace = element("workspace");
 const transcript = element("transcript");
 const phone = matchMedia("(max-width: 650px)");
@@ -39,6 +40,21 @@ let syncQueue: Promise<void> = Promise.resolve();
 let roomEpoch = 0;
 let listEpoch = 0;
 let pending: { text: string; request_id: string } | undefined;
+function fitMessage() {
+	postMessage.disabled = message.readOnly || !message.value.trim();
+	if (composer.hidden) return;
+	const nearBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 40;
+	message.style.height = "0";
+	message.style.height = `${message.scrollHeight}px`;
+	if (nearBottom) transcript.scrollTop = transcript.scrollHeight;
+}
+message.addEventListener("input", fitMessage);
+let lastComposerWidth = 0;
+new ResizeObserver(([entry]) => {
+	if (entry.contentRect.width === lastComposerWidth) return;
+	lastComposerWidth = entry.contentRect.width;
+	fitMessage();
+}).observe(composer);
 
 class ApiError extends Error {
 	constructor(
@@ -281,6 +297,7 @@ async function enterRoom(nextRoom: string) {
 	element("conversation").textContent = room;
 	element("empty").textContent = "まだ投稿はありません。最初のメッセージをどうぞ。";
 	composer.hidden = false;
+	fitMessage();
 	updateSelection();
 	render(joined);
 	if (joined.has_more) await sync();
@@ -377,14 +394,14 @@ window.addEventListener("keydown", (event) => {
 });
 
 async function submit() {
-	if (!participant || !message.reportValidity() || message.readOnly) return;
+	if (!participant || !message.value.trim() || !message.reportValidity() || message.readOnly)
+		return;
 	if (!pending || pending.text !== message.value)
 		pending = { text: message.value, request_id: crypto.randomUUID() };
 	const draft = pending;
 	const epoch = roomEpoch;
-	const button = composer.querySelector("button")!;
-	button.disabled = true;
 	message.readOnly = true;
+	fitMessage();
 	try {
 		await api("post", { ...draft, participant_id: participant });
 		if (epoch !== roomEpoch) return;
@@ -393,8 +410,8 @@ async function submit() {
 		status.textContent = "投稿しました。";
 		await sync();
 	} finally {
-		button.disabled = false;
 		message.readOnly = false;
+		fitMessage();
 	}
 }
 composer.addEventListener("submit", (event) => {
