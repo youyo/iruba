@@ -1,32 +1,19 @@
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
-import type { Env, Event, Result, Seat } from "./types";
+import { retention, shapes, type Action } from "./protocol";
+import type { Env, Event, Participant, Result, RoomInfo } from "./types";
 
-const cursorSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0);
-const requestId = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
-const schemas = {
-	join: z.object({ after_seq: cursorSchema }).strict(),
-	read: z.object({ after_seq: cursorSchema }).strict(),
-	post: z
-		.object({
-			text: z.string().min(1).max(8192),
-			mentions: z.array(z.string().max(64)).max(16).default([]),
-			request_id: requestId,
-		})
-		.strict(),
-	create_task: z.object({ text: z.string().min(1).max(8192), request_id: requestId }).strict(),
-	claim_task: z.object({ task_seq: z.number().int().positive(), request_id: requestId }).strict(),
-	appoint_leader: z
-		.object({ seat_id: z.string().max(64).nullable(), request_id: requestId })
-		.strict(),
-	wait_for_messages: z.object({ after_seq: cursorSchema, wait_id: requestId }).strict(),
-	cancel_wait: z.object({ wait_id: requestId }).strict(),
-};
-export type Action = keyof typeof schemas;
-export const actions = Object.keys(schemas) as Action[];
-type Waiter = { seat: string; finish: (status: string) => void };
-type LogRow = { seq: number; event: string };
-type SocketAttachment = { seat: string; expires: number };
+type Waiter = { room: string; finish: (status: string) => void };
+type Attachment = { room: string; subject: string; expires: number };
+type Member = Participant & { subject: string; seen: number };
+const presence = 3 * 60_000;
+const error = (status: string, message: string): Result => ({
+	status,
+	error: message,
+	events: [],
+	cursor: 0,
+	has_more: false,
+});
 
 export class Room extends DurableObject<Env> {
 	private waiters = new Map<string, Waiter>();
@@ -34,271 +21,387 @@ export class Room extends DurableObject<Env> {
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		ctx.storage.sql.exec(`
-      CREATE TABLE IF NOT EXISTS log (seq INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, seat TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS receipts (seat TEXT, request_id TEXT, fingerprint TEXT, result TEXT, PRIMARY KEY(seat, request_id));
-      CREATE TABLE IF NOT EXISTS claims (task_seq INTEGER PRIMARY KEY, owner TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT);
-      CREATE TABLE IF NOT EXISTS rates (seat TEXT PRIMARY KEY, bucket INTEGER, count INTEGER);
-    `);
+			CREATE TABLE IF NOT EXISTS rooms_v2 (room TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0);
+			CREATE TABLE IF NOT EXISTS posts_v2 (room TEXT, seq INTEGER, event TEXT NOT NULL, PRIMARY KEY(room,seq));
+			CREATE TABLE IF NOT EXISTS members_v2 (room TEXT, id TEXT, subject TEXT NOT NULL, label TEXT NOT NULL, kind TEXT NOT NULL, seen INTEGER NOT NULL, PRIMARY KEY(room,id));
+			CREATE TABLE IF NOT EXISTS receipts_v2 (room TEXT, participant TEXT, request_id TEXT, fingerprint TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(room,participant,request_id));
+			CREATE TABLE IF NOT EXISTS rates_v2 (scope TEXT, subject TEXT, bucket INTEGER, count INTEGER, PRIMARY KEY(scope,subject));
+		`);
 	}
 
-	private latest() {
-		return this.ctx.storage.sql
-			.exec<{ seq: number }>("SELECT COALESCE(MAX(seq), 0) AS seq FROM log")
-			.one().seq;
+	private get sql() {
+		return this.ctx.storage.sql;
 	}
 
-	private read(after = 0): Result {
-		if (after > this.latest()) throw new Error("カーソルがログの末尾を超えています");
-		const rows = this.ctx.storage.sql
-			.exec<LogRow>("SELECT seq, event FROM log WHERE seq > ? ORDER BY seq LIMIT 101", after)
+	private info(room: string) {
+		return this.sql
+			.exec<RoomInfo & { seq: number }>("SELECT * FROM rooms_v2 WHERE room=?", room)
+			.toArray()[0];
+	}
+
+	private sockets(room?: string) {
+		return this.ctx.getWebSockets(room).map((socket) => ({
+			socket,
+			attachment: socket.deserializeAttachment() as Attachment,
+		}));
+	}
+
+	private purge(now: number) {
+		const expired = this.sql
+			.exec<{ room: string }>("SELECT room FROM rooms_v2 WHERE expires_at<=?", now)
 			.toArray();
-		const events = rows
-			.slice(0, 100)
-			.map((row) => ({ ...JSON.parse(row.event), seq: row.seq }) as Event);
-		const leader =
-			this.ctx.storage.sql
-				.exec<{ value: string | null }>("SELECT value FROM metadata WHERE key = 'leader'")
-				.toArray()[0]?.value ?? null;
-		const participants = this.ctx.storage.sql
-			.exec<{ seat: string }>("SELECT seat FROM members ORDER BY id")
-			.toArray()
-			.map((row) => JSON.parse(row.seat) as Event["seat"]);
+		if (!expired.length) return;
+		this.ctx.storage.transactionSync(() => {
+			for (const { room } of expired) {
+				for (const table of ["posts_v2", "members_v2", "receipts_v2"])
+					this.sql.exec(`DELETE FROM ${table} WHERE room=?`, room);
+				this.sql.exec("DELETE FROM rates_v2 WHERE scope=?", room);
+				this.sql.exec("DELETE FROM rooms_v2 WHERE room=?", room);
+			}
+		});
+		for (const { room } of expired) {
+			for (const waiter of this.waiters.values())
+				if (waiter.room === room) waiter.finish("not_found");
+			for (const { socket } of this.sockets(room)) socket.close(1001, "部屋の保存期限が過ぎました");
+		}
+	}
+
+	private async schedule() {
+		const alarm = await this.ctx.storage.getAlarm();
+		const nextRoom = this.sql
+			.exec<{ next: number | null }>("SELECT MIN(expires_at) AS next FROM rooms_v2")
+			.one().next;
+		const next = this.sockets().reduce(
+			(min, { attachment }) =>
+				attachment?.expires > Date.now() ? Math.min(min, attachment.expires) : min,
+			nextRoom ?? Infinity,
+		);
+		// An already-armed earlier alarm can safely recompute the deadline.
+		if (Number.isFinite(next) && (alarm === null || next < alarm))
+			await this.ctx.storage.setAlarm(next);
+	}
+
+	list() {
+		this.purge(Date.now());
+		return {
+			rooms: this.sql
+				.exec<RoomInfo>("SELECT room,created_at,expires_at FROM rooms_v2 ORDER BY room")
+				.toArray(),
+		};
+	}
+
+	async create(subject: string, room: string) {
+		const now = Date.now();
+		this.purge(now);
+		const existing = this.info(room);
+		if (existing)
+			return {
+				status: "exists",
+				room,
+				created_at: existing.created_at,
+				expires_at: existing.expires_at,
+			};
+		if (
+			!this.rate("$create", subject, 10) ||
+			this.sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM rooms_v2").one().count >= 128
+		)
+			return { status: "error", error: "部屋の作成上限です" };
+		const expires_at = now + retention;
+		this.sql.exec(
+			"INSERT INTO rooms_v2(room,created_at,expires_at) VALUES (?,?,?)",
+			room,
+			now,
+			expires_at,
+		);
+		await this.schedule();
+		return { status: "created", room, created_at: now, expires_at };
+	}
+
+	private rate(scope: string, subject: string, limit = 240) {
+		const bucket = Math.floor(Date.now() / 60_000);
+		this.sql.exec("DELETE FROM rates_v2 WHERE scope=? AND bucket < ?", scope, bucket - 1);
+		return (
+			this.sql
+				.exec<{ count: number }>(
+					`
+			INSERT INTO rates_v2(scope,subject,bucket,count) VALUES (?,?,?,1)
+			ON CONFLICT(scope,subject) DO UPDATE SET bucket=excluded.bucket,count=CASE WHEN rates_v2.bucket=excluded.bucket THEN rates_v2.count+1 ELSE 1 END
+			RETURNING count`,
+					scope,
+					subject,
+					bucket,
+				)
+				.one().count <= limit
+		);
+	}
+
+	private read(room: string, after = 0): Result {
+		const info = this.info(room);
+		if (!info || info.expires_at <= Date.now()) return error("not_found", "部屋がありません");
+		if (after > info.seq) return error("error", "カーソルがログの末尾を超えています");
+		const rows = this.sql
+			.exec<{ event: string }>(
+				"SELECT event FROM posts_v2 WHERE room=? AND seq>? ORDER BY seq LIMIT 101",
+				room,
+				after,
+			)
+			.toArray();
+		const events = rows.slice(0, 100).map(({ event }) => JSON.parse(event) as Event);
+		const participants = this.sql
+			.exec<Participant>(
+				"SELECT id,label,kind FROM members_v2 WHERE room=? AND seen>? ORDER BY label,id",
+				room,
+				Date.now() - presence,
+			)
+			.toArray();
 		return {
 			events,
 			cursor: events.at(-1)?.seq ?? after,
 			has_more: rows.length > 100,
-			leader,
 			participants,
 		};
 	}
 
-	private append(seat: Seat, type: string, data: Event["data"]): Event {
-		if (this.latest() >= 20_000)
-			throw new Error("部屋のログ上限です。新しい部屋を利用してください");
-		const event = {
-			type,
-			seat: { id: seat.id, label: seat.label, kind: seat.kind },
-			at: new Date().toISOString(),
-			data,
-		};
-		const row = this.ctx.storage.sql
-			.exec<{ seq: number }>(
-				"INSERT INTO log(event) VALUES (?) RETURNING seq",
-				JSON.stringify(event),
-			)
-			.one();
-		return { ...event, seq: row.seq };
-	}
-
-	private rate(seat: Seat) {
-		const bucket = Math.floor(Date.now() / 60_000);
-		this.ctx.storage.sql.exec(
-			`INSERT INTO rates(seat, bucket, count) VALUES (?, ?, 1)
-      ON CONFLICT(seat) DO UPDATE SET bucket=excluded.bucket, count=CASE WHEN rates.bucket=excluded.bucket THEN rates.count+1 ELSE 1 END`,
-			seat.id,
-			bucket,
-		);
-		const count = this.ctx.storage.sql
-			.exec<{ count: number }>("SELECT count FROM rates WHERE seat=?", seat.id)
-			.one().count;
-		if (count > 120) throw new Error("利用上限です。1 分待って再試行してください");
-	}
-
-	async execute(seat: Seat, action: Action, raw: unknown): Promise<Result> {
-		try {
-			return await this.executeInternal(seat, action, raw);
-		} catch {
-			return {
-				status: "error",
-				error: "操作・入力・利用上限を確認してください",
-				events: [],
-				cursor: 0,
-				has_more: false,
-			};
-		}
-	}
-
-	private async executeInternal(seat: Seat, action: Action, raw: unknown): Promise<Result> {
-		const input = schemas[action]?.parse(raw ?? {});
-		if (!input) throw new Error("操作が不正です");
-		this.rate(seat);
-		const member =
-			this.ctx.storage.sql.exec("SELECT id FROM members WHERE id=?", seat.id).toArray().length > 0;
-		if (action !== "join" && !member) throw new Error("先に参加してください");
-		if (action === "read") return this.read("after_seq" in input ? input.after_seq : 0);
-		if (action === "cancel_wait" && "wait_id" in input) {
-			this.waiters.get(`${seat.id}:${input.wait_id}`)?.finish("cancelled");
-			return { ...this.read(this.latest()), status: "cancelled" };
-		}
-		if (action === "wait_for_messages" && "wait_id" in input && "after_seq" in input) {
-			const after = schemas.wait_for_messages.parse(raw).after_seq;
-			const available = this.read(after);
-			if (available.events.length) return { ...available, status: "messages" };
-			if (
-				this.waiters.size >= 32 ||
-				[...this.waiters.values()].some((waiter) => waiter.seat === seat.id)
-			)
-				throw new Error("待機上限です。既存の待機を停止してください");
-			const key = `${seat.id}:${input.wait_id}`;
-			return new Promise((resolve) => {
-				const timer = setTimeout(() => finish("idle"), 55_000);
-				const finish = (status: string) => {
-					clearTimeout(timer);
-					this.waiters.delete(key);
-					resolve({ ...this.read(after), status });
-				};
-				this.waiters.set(key, { seat: seat.id, finish });
-			});
-		}
-		const previousSeq = this.latest();
-		const result = this.ctx.storage.transactionSync(() => {
-			const fingerprint = JSON.stringify({ action, input });
-			if ("request_id" in input) {
-				const receipt = this.ctx.storage.sql
-					.exec<{ fingerprint: string; result: string }>(
-						"SELECT fingerprint,result FROM receipts WHERE seat=? AND request_id=?",
-						seat.id,
-						input.request_id,
-					)
-					.toArray()[0];
-				if (receipt) {
-					if (receipt.fingerprint !== fingerprint)
-						throw new Error("同じ request_id の内容を変更できません");
-					return JSON.parse(receipt.result) as Result;
-				}
-			}
-			let event: Event | undefined;
-			let claimed: boolean | undefined;
-			let owner: string | undefined;
-			if (action === "join") {
-				if (!this.latest() && !(seat.kind === "human" && seat.canCreate))
-					throw new Error("人間による部屋の作成が必要です");
-				if (!member) {
-					if (
-						this.ctx.storage.sql
-							.exec<{ count: number }>("SELECT COUNT(*) AS count FROM members")
-							.one().count >= 64
-					)
-						throw new Error("参加者上限です");
-					event = this.append(seat, "join", {});
-					this.ctx.storage.sql.exec(
-						"INSERT INTO members(id,seat) VALUES (?,?)",
-						seat.id,
-						JSON.stringify(event.seat),
-					);
-				}
-				return this.read("after_seq" in input ? input.after_seq : 0);
-			}
-			if (action === "post" && "text" in input && "mentions" in input) {
-				if (new TextEncoder().encode(input.text).length > 8192)
-					throw new Error("本文は 8 KiB 以下です");
-				const post = schemas.post.parse(raw);
-				event = this.append(seat, "post", { text: post.text, mentions: post.mentions });
-			} else if (action === "create_task" && "text" in input) {
-				if (new TextEncoder().encode(input.text).length > 8192)
-					throw new Error("本文は 8 KiB 以下です");
-				event = this.append(seat, "task", { text: input.text });
-			} else if (action === "claim_task" && "task_seq" in input) {
-				const task = this.ctx.storage.sql
-					.exec<LogRow>("SELECT seq,event FROM log WHERE seq=?", input.task_seq)
-					.toArray()[0];
-				if (!task || JSON.parse(task.event).type !== "task") throw new Error("タスクがありません");
-				const existing = this.ctx.storage.sql
-					.exec<{ owner: string }>("SELECT owner FROM claims WHERE task_seq=?", input.task_seq)
-					.toArray()[0];
-				claimed = !existing;
-				owner = existing?.owner ?? seat.id;
-				if (claimed) {
-					this.ctx.storage.sql.exec(
-						"INSERT INTO claims(task_seq,owner) VALUES (?,?)",
-						input.task_seq,
-						seat.id,
-					);
-					event = this.append(seat, "claim", { task_seq: input.task_seq, owner });
-				}
-			} else if (action === "appoint_leader" && "seat_id" in input) {
-				if (seat.kind !== "human") throw new Error("人間だけが leader を任命できます");
-				if (
-					input.seat_id !== null &&
-					!this.ctx.storage.sql.exec("SELECT id FROM members WHERE id=?", input.seat_id).toArray()
-						.length
-				)
-					throw new Error("参加済み座席を指定してください");
-				event = this.append(seat, "leader", { seat_id: input.seat_id });
-				this.ctx.storage.sql.exec(
-					"INSERT INTO metadata(key,value) VALUES ('leader',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-					input.seat_id,
-				);
-			} else throw new Error("操作が不正です");
-			const response: Result = {
-				events: [],
-				cursor: this.latest(),
-				has_more: false,
-				event,
-				...(claimed !== undefined ? { claimed, owner } : {}),
-			};
-			if ("request_id" in input) {
-				if (
-					this.ctx.storage.sql
-						.exec<{ count: number }>("SELECT COUNT(*) AS count FROM receipts")
-						.one().count >= 25_000
-				)
-					throw new Error("再送記録の上限です");
-				this.ctx.storage.sql.exec(
-					"INSERT INTO receipts(seat,request_id,fingerprint,result) VALUES (?,?,?,?)",
-					seat.id,
-					input.request_id,
-					fingerprint,
-					JSON.stringify(response),
-				);
-			}
-			return response;
-		});
-		if (this.latest() === previousSeq) return result;
-		for (const waiter of this.waiters.values()) waiter.finish("messages");
-		for (const socket of this.ctx.getWebSockets()) {
-			const attachment = socket.deserializeAttachment() as SocketAttachment;
+	private signal(room: string) {
+		for (const { socket, attachment } of this.sockets(room)) {
 			try {
 				if (attachment.expires <= Date.now()) socket.close(1008, "再認証してください");
-				else socket.send(JSON.stringify({ seq: this.latest() }));
+				else socket.send(JSON.stringify({ seq: this.info(room)?.seq ?? 0 }));
 			} catch {
 				socket.close(1011, "再接続してください");
 			}
 		}
-		return result;
+	}
+
+	async execute(
+		subject: string,
+		room: string,
+		action: Action,
+		raw: unknown,
+		kind: Participant["kind"],
+		expires = Infinity,
+	): Promise<Result> {
+		try {
+			const now = Date.now();
+			this.purge(now);
+			const info = this.info(room);
+			if (!info) return error("not_found", "部屋がありません");
+			if (!this.rate(room, subject))
+				return error("error", "利用上限です。1分待って再試行してください");
+			if (action === "read")
+				return this.read(room, z.strictObject(shapes.read).parse(raw).after_seq);
+			if (action === "join") {
+				const input = z.strictObject(shapes.join).parse(raw);
+				if (input.after_seq > info.seq) return error("error", "カーソルがログの末尾を超えています");
+				const id = input.participant_id ?? crypto.randomUUID();
+				const existing = this.sql
+					.exec<Member>(
+						"SELECT id,subject,label,kind,seen FROM members_v2 WHERE room=? AND id=?",
+						room,
+						id,
+					)
+					.toArray()[0];
+				if (
+					input.participant_id &&
+					(!existing || existing.subject !== subject || existing.kind !== kind)
+				)
+					return error("error", "参加情報がありません。participant_id なしで join してください");
+				if (
+					!existing &&
+					this.sql
+						.exec<{ count: number }>("SELECT COUNT(*) AS count FROM members_v2 WHERE room=?", room)
+						.one().count >= 1024
+				)
+					return error("error", "参加履歴の上限です");
+				this.sql.exec(
+					"INSERT INTO members_v2(room,id,subject,label,kind,seen) VALUES (?,?,?,?,?,?) ON CONFLICT(room,id) DO UPDATE SET label=excluded.label,seen=excluded.seen",
+					room,
+					id,
+					subject,
+					input.name,
+					kind,
+					now,
+				);
+				if (!existing || existing.label !== input.name || existing.seen <= now - presence)
+					this.signal(room);
+				return { ...this.read(room, input.after_seq), participant_id: id };
+			}
+			const input = z.strictObject(shapes[action]).parse(raw);
+			const id = input.participant_id;
+			const member = this.sql
+				.exec<Member>(
+					"SELECT id,subject,label,kind,seen FROM members_v2 WHERE room=? AND id=? AND subject=? AND kind=?",
+					room,
+					id,
+					subject,
+					kind,
+				)
+				.toArray()[0];
+			if (!member) return error("error", "先に join してください");
+			if (action === "leave") {
+				this.sql.exec("DELETE FROM members_v2 WHERE room=? AND id=?", room, id);
+				this.waiters.get(id)?.finish("left");
+				this.signal(room);
+				return { ...this.read(room, info.seq), status: "left" };
+			}
+			this.sql.exec("UPDATE members_v2 SET seen=? WHERE room=? AND id=?", now, room, id);
+			if (action === "wait" && "after_seq" in input) {
+				const after = input.after_seq;
+				const available = this.read(room, after);
+				if (available.error) return available;
+				if (available.events.length) return { ...available, status: "messages" };
+				if (
+					this.waiters.has(id) ||
+					this.waiters.size >= 256 ||
+					[...this.waiters.values()].filter((waiter) => waiter.room === room).length >= 32
+				)
+					return error("error", "待機上限です");
+				return new Promise((resolve) => {
+					const finish = (status: string) => {
+						clearTimeout(timer);
+						this.waiters.delete(id);
+						const result =
+							Date.now() >= expires ? error("error", "再認証してください") : this.read(room, after);
+						resolve(result.error ? result : { ...result, status });
+					};
+					const timer = setTimeout(
+						() => finish("idle"),
+						Math.max(0, Math.min(55_000, expires - Date.now())),
+					);
+					this.waiters.set(id, { room, finish });
+				});
+			}
+			if (action !== "post" || !("text" in input)) return error("error", "操作がありません");
+			if (!input.text.trim() || new TextEncoder().encode(input.text).length > 8192)
+				return error("error", "本文は空白を除き1文字以上、8 KiB 以下です");
+			const existing = this.sql
+				.exec<{ fingerprint: string; seq: number }>(
+					"SELECT fingerprint,seq FROM receipts_v2 WHERE room=? AND participant=? AND request_id=?",
+					room,
+					id,
+					input.request_id,
+				)
+				.toArray()[0];
+			const buffer = await crypto.subtle.digest(
+				"SHA-256",
+				new TextEncoder().encode(JSON.stringify([input.text, input.mentions])),
+			);
+			const fingerprint = Array.from(new Uint8Array(buffer), (byte) =>
+				byte.toString(16).padStart(2, "0"),
+			).join("");
+			// Crypto yields: recheck the active room, participant and receipt before committing.
+			const committed = this.ctx.storage.transactionSync(() => {
+				const when = Date.now();
+				const current = this.info(room);
+				if (!current || current.created_at !== info.created_at || current.expires_at <= when)
+					return { result: error("not_found", "部屋がありません"), appended: false };
+				if (
+					!this.sql.exec("SELECT id FROM members_v2 WHERE room=? AND id=?", room, id).toArray()
+						.length
+				)
+					return { result: error("error", "先に join してください"), appended: false };
+				const receipt =
+					existing ??
+					this.sql
+						.exec<{ fingerprint: string; seq: number }>(
+							"SELECT fingerprint,seq FROM receipts_v2 WHERE room=? AND participant=? AND request_id=?",
+							room,
+							id,
+							input.request_id,
+						)
+						.toArray()[0];
+				if (receipt) {
+					if (receipt.fingerprint !== fingerprint)
+						return {
+							result: error("error", "同じ request_id の内容は変えられません"),
+							appended: false,
+						};
+					const event = JSON.parse(
+						this.sql
+							.exec<{ event: string }>(
+								"SELECT event FROM posts_v2 WHERE room=? AND seq=?",
+								room,
+								receipt.seq,
+							)
+							.one().event,
+					) as Event;
+					return {
+						result: { events: [], cursor: event.seq, has_more: false, event },
+						appended: false,
+					};
+				}
+				if (current.seq >= 4000)
+					return {
+						result: error("error", "ログ上限です。新しい部屋を利用してください"),
+						appended: false,
+					};
+				const seq = current.seq + 1;
+				const event: Event = {
+					seq,
+					type: "post",
+					seat: { id, label: member.label, kind: member.kind },
+					at: new Date(when).toISOString(),
+					data: { text: input.text, mentions: input.mentions },
+				};
+				this.sql.exec(
+					"INSERT INTO posts_v2(room,seq,event) VALUES (?,?,?)",
+					room,
+					seq,
+					JSON.stringify(event),
+				);
+				this.sql.exec(
+					"INSERT INTO receipts_v2(room,participant,request_id,fingerprint,seq) VALUES (?,?,?,?,?)",
+					room,
+					id,
+					input.request_id,
+					fingerprint,
+					seq,
+				);
+				this.sql.exec(
+					"UPDATE rooms_v2 SET seq=?,expires_at=? WHERE room=?",
+					seq,
+					when + retention,
+					room,
+				);
+				return { result: { events: [], cursor: seq, has_more: false, event }, appended: true };
+			});
+			if (committed.appended) {
+				for (const waiter of this.waiters.values())
+					if (waiter.room === room) waiter.finish("messages");
+				this.signal(room);
+			}
+			return committed.result;
+		} catch {
+			return error("error", "入力・操作を確認してください");
+		}
 	}
 
 	async fetch(request: Request) {
 		const attachment = JSON.parse(
 			request.headers.get("X-Iruba-Internal") ?? "null",
-		) as SocketAttachment | null;
+		) as Attachment | null;
 		if (
 			!attachment ||
 			request.headers.get("Upgrade")?.toLowerCase() !== "websocket" ||
 			attachment.expires <= Date.now()
 		)
 			return new Response("拒否", { status: 403 });
+		this.purge(Date.now());
+		const room = this.info(attachment.room);
+		if (!room) return new Response("部屋がありません", { status: 404 });
 		if (
-			!this.ctx.storage.sql.exec("SELECT id FROM members WHERE id=?", attachment.seat).toArray()
-				.length
-		)
-			return new Response("先に参加してください", { status: 403 });
-		const sockets = this.ctx.getWebSockets();
-		if (
-			sockets.length >= 64 ||
-			sockets.filter(
-				(socket) => (socket.deserializeAttachment() as SocketAttachment).seat === attachment.seat,
-			).length >= 4
+			this.sockets().length >= 256 ||
+			this.sockets(attachment.room).length >= 64 ||
+			this.sockets(attachment.room).filter(
+				({ attachment: other }) => other.subject === attachment.subject,
+			).length >= 8
 		)
 			return new Response("接続上限", { status: 429 });
 		const pair = new WebSocketPair();
 		pair[1].serializeAttachment(attachment);
-		this.ctx.acceptWebSocket(pair[1]);
-		pair[1].send(JSON.stringify({ seq: this.latest() }));
-		const alarm = await this.ctx.storage.getAlarm();
-		if (!alarm || alarm > attachment.expires) await this.ctx.storage.setAlarm(attachment.expires);
+		this.ctx.acceptWebSocket(pair[1], [attachment.room]);
+		pair[1].send(JSON.stringify({ seq: room.seq }));
+		await this.schedule();
 		return new Response(null, {
 			status: 101,
 			webSocket: pair[0],
@@ -307,13 +410,11 @@ export class Room extends DurableObject<Env> {
 	}
 
 	async alarm() {
-		let next = Infinity;
-		for (const socket of this.ctx.getWebSockets()) {
-			const { expires } = socket.deserializeAttachment() as SocketAttachment;
-			if (expires <= Date.now()) socket.close(1008, "再認証してください");
-			else next = Math.min(next, expires);
-		}
-		if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
+		const now = Date.now();
+		this.purge(now);
+		for (const { socket, attachment } of this.sockets())
+			if (attachment.expires <= now) socket.close(1008, "再認証してください");
+		await this.schedule();
 	}
 
 	webSocketMessage(socket: WebSocket) {

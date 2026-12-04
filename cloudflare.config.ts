@@ -18,7 +18,6 @@ export default defineConfig(({ mode }) => ({
 			ACCESS_ISSUER: bindings.secret(),
 			ACCESS_AUD: bindings.secret(),
 			CANONICAL_ORIGIN: bindings.secret(),
-			SEATS: bindings.secret(),
 		},
 	},
 }));

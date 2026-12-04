@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { resolveSeat, verifyAssertion } from "../src/auth";
-import { developmentSeats } from "../src/fixtures";
+import { verifyAssertion } from "../src/auth";
 import { authenticate } from "../src/auth";
 import type { Env } from "../src/types";
 
@@ -23,17 +22,6 @@ describe("認証境界", () => {
 				.subject,
 		).toBe("fixture-owner");
 	});
-	it("同一ユーザーでも座席キーで権限を分離する", async () => {
-		const human = await resolveSeat("fixture-owner", "fixture-human-key", developmentSeats);
-		const agent = await resolveSeat("fixture-owner", "fixture-agent-key", developmentSeats);
-		expect(human.kind).toBe("human");
-		expect(agent.kind).toBe("agent");
-		await expect(
-			resolveSeat("different-user", "fixture-human-key", developmentSeats),
-		).rejects.toThrow();
-		await expect(resolveSeat("fixture-owner", "human", developmentSeats)).rejects.toThrow();
-	});
-
 	it("JWT の署名・issuer・audience・期限・subject を検証する", async () => {
 		const keys = await generateKeyPair("RS256");
 		const jwk = await exportJWK(keys.publicKey);

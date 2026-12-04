@@ -31,7 +31,5 @@ run = "npx vp fmt"
 run = "cf deploy --dry-run"
 [tasks.bootstrap]
 run = "npm install"
-[tasks.seat-key]
-run = "node scripts/seat-key.mjs"
 [tasks."lint:ci"]
 run = "actionlint"

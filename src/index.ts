@@ -1,7 +1,7 @@
-import { authenticate, resolveSeat } from "./auth";
-import { actions, type Action } from "./room";
+import { authenticate } from "./auth";
+import { actions, createSchema, roomName, workspaceName, type Action } from "./protocol";
 import { handleMcp } from "./mcp";
-import type { Env, Seat } from "./types";
+import type { Env } from "./types";
 export { Room } from "./room";
 
 export async function boundedJson(request: Request): Promise<unknown> {
@@ -34,11 +34,6 @@ export async function boundedJson(request: Request): Promise<unknown> {
 	return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
 }
 
-export function authorizeRoom(seat: Seat, room: string) {
-	if (!/^[a-z0-9-]{1,64}$/.test(room) || !seat.rooms.includes(room))
-		throw new Error("この部屋への権限がありません");
-}
-
 function secure(response: Response) {
 	if (response.status === 101) return response;
 	const headers = new Headers(response.headers);
@@ -69,23 +64,23 @@ export default {
 				.get("Sec-WebSocket-Protocol")
 				?.split(",")
 				.map((value) => value.trim());
-			const seatKey = upgrading
-				? protocol?.find((value) => value.startsWith("seat."))?.slice(5)
-				: request.headers.get("X-Iruba-Seat-Key");
-			if (url.pathname === "/api/me") {
-				if (request.method !== "GET")
-					return secure(new Response("GET が必要です", { status: 405 }));
-				const seat = await resolveSeat(auth.subject, seatKey ?? "", auth.seats);
+			const stub = env.ROOMS.getByName(workspaceName);
+			if (url.pathname === "/api/rooms") {
+				if (request.method === "GET") return secure(Response.json(await stub.list()));
+				if (request.method !== "POST")
+					return secure(new Response("GET または POST が必要です", { status: 405 }));
+				const { room } = createSchema.parse(await boundedJson(request));
+				const result = await stub.create(auth.subject, room);
 				return secure(
-					Response.json({ id: seat.id, label: seat.label, kind: seat.kind, rooms: seat.rooms }),
+					Response.json(result, {
+						status: result.status === "created" ? 201 : result.status === "exists" ? 200 : 429,
+					}),
 				);
 			}
 			const route = url.pathname.match(/^\/api\/rooms\/([a-z0-9-]{1,64})\/([a-z_]+)$/);
 			if (route) {
-				const [, room, action] = route;
-				const seat = await resolveSeat(auth.subject, seatKey ?? "", auth.seats);
-				authorizeRoom(seat, room);
-				const stub = env.ROOMS.getByName(room);
+				const [, value, action] = route;
+				const room = roomName.parse(value);
 				if (action === "ws") {
 					if (
 						!upgrading ||
@@ -96,26 +91,41 @@ export default {
 						return secure(
 							new Response("同一 origin の WebSocket upgrade が必要です", { status: 403 }),
 						);
-					return await stub.fetch(
-						new Request(request.url, {
-							headers: {
-								Upgrade: "websocket",
-								"Sec-WebSocket-Protocol": "iruba",
-								"X-Iruba-Internal": JSON.stringify({
-									seat: seat.id,
-									expires: Math.min(auth.expires, Date.now() + 3600_000),
-								}),
-							},
-						}),
+					return secure(
+						await stub.fetch(
+							new Request(request.url, {
+								headers: {
+									Upgrade: "websocket",
+									"Sec-WebSocket-Protocol": "iruba",
+									"X-Iruba-Internal": JSON.stringify({
+										room,
+										subject: auth.subject,
+										expires: Math.min(auth.expires, Date.now() + 3600_000),
+									}),
+								},
+							}),
+						),
 					);
 				}
 				if (!actions.includes(action as Action))
 					return secure(new Response("操作がありません", { status: 404 }));
 				if (request.method !== "POST")
 					return secure(new Response("POST が必要です", { status: 405 }));
-				const result = await stub.execute(seat, action as Action, await boundedJson(request));
-				return secure(Response.json(result, { status: result.status === "error" ? 403 : 200 }));
+				const result = await stub.execute(
+					auth.subject,
+					room,
+					action as Action,
+					await boundedJson(request),
+					"human",
+					auth.expires,
+				);
+				return secure(
+					Response.json(result, {
+						status: result.status === "not_found" ? 404 : result.status === "error" ? 400 : 200,
+					}),
+				);
 			}
+
 			if (url.pathname.startsWith("/api/"))
 				return secure(new Response("見つかりません", { status: 404 }));
 			if (request.method !== "GET" && request.method !== "HEAD")
