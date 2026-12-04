@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-const origin = "http://127.0.0.1:4173";
+const origin = `http://127.0.0.1:${process.env.IRUBA_E2E_PORT || "4173"}`;
 const room = "workroom";
 const humanKey = "fixture-human-key";
 const agentKey = "fixture-agent-key";
@@ -144,6 +144,8 @@ test("ブラウザーと MCP が同じログを使い、全投稿・再接続・
 			true,
 		);
 		await page.screenshot({ path: "test-results/room-mobile.png", fullPage: true });
+		await page.getByRole("button", { name: "接続を終了", exact: true }).click();
+		await expect(page.getByRole("button", { name: "接続する", exact: true })).toBeVisible();
 	} finally {
 		await client.close();
 	}
@@ -199,17 +201,18 @@ test("待機の即時応答・上限・明示停止・55秒 idle を HTTP 入口
 	const immediate = await call("wait_for_messages", { after_seq: 0, wait_id: "immediate" });
 	expect(immediate.body.status).toBe("messages");
 	const tail = await call("read", { after_seq: 0 });
-	const waiting = call("wait_for_messages", { after_seq: tail.body.cursor, wait_id: "stop-me" });
-	await new Promise((resolve) => setTimeout(resolve, 150));
-	await expect
-		.poll(async () =>
-			(
-				await call("wait_for_messages", { after_seq: tail.body.cursor, wait_id: "too-many" })
-			).response.status(),
-		)
-		.toBe(403);
-	await call("cancel_wait", { wait_id: "stop-me" });
-	expect((await waiting).body.status).toBe("cancelled");
+	const waits = ["stop-first", "stop-second"].map((wait_id) =>
+		call("wait_for_messages", { after_seq: tail.body.cursor, wait_id }),
+	);
+	expect((await Promise.race(waits)).response.status()).toBe(403);
+	await call("cancel_wait", { wait_id: "stop-first" });
+	await call("cancel_wait", { wait_id: "stop-second" });
+	const stopped = await Promise.all(waits);
+	expect(
+		stopped
+			.map((result) => String(result.body.status))
+			.sort((left, right) => left.localeCompare(right)),
+	).toEqual(["cancelled", "error"]);
 	const start = Date.now();
 	const idle = await call("wait_for_messages", { after_seq: tail.body.cursor, wait_id: "idle" });
 	expect(idle.body.status).toBe("idle");
