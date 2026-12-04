@@ -20,6 +20,14 @@ jobs:
       - run: mise run test:e2e:install -- --with-deps
         timeout-minutes: 4
       - run: mise run test
+        timeout-minutes: 4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: synthetic-browser-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 3
       - run: mise run lint
       - run: mise run lint:ci
       - run: mise run build
