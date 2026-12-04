@@ -2,7 +2,7 @@
 <html lang="ja">
 	<head>
 		<meta charset="UTF-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<meta name="theme-color" content="#421947" />
 		<title>Iruba — いっしょに考える場所</title>
 		<link rel="stylesheet" href="/web/style.css" />
@@ -116,19 +116,31 @@
 						<ol id="events" aria-label="部屋のログ"></ol>
 					</div>
 					<form id="compose" action="/api/rooms" method="post" aria-label="投稿" hidden>
-						<label for="message">メッセージ</label>
+						<label for="message" class="screen-reader-only">メッセージ</label>
 						<textarea
 							id="message"
 							name="message"
 							required
 							maxlength="8192"
-							rows="3"
+							rows="1"
+							placeholder="メッセージを入力"
 							aria-describedby="compose-help"
 						></textarea>
-						<div class="compose-actions">
-							<p id="compose-help">Enter で改行。投稿は全員に届きます。</p>
-							<button type="submit">投稿する</button>
-						</div>
+						<span id="compose-help" class="screen-reader-only"
+							>Enter で改行。投稿は全員に届きます。</span
+						>
+						<button type="submit" id="post-message" title="投稿する" aria-label="投稿する" disabled>
+							<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+								<path
+									d="M12 19V5m-6 6 6-6 6 6"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="2"
+									stroke-linecap="round"
+									stroke-linejoin="round"
+								/>
+							</svg>
+						</button>
 					</form>
 				</section>
 				<aside id="details" class="details" aria-label="部屋の詳細">

@@ -378,49 +378,61 @@ body:has(#workspace:not([hidden])) :is(.entry-header, footer) {
 	margin-top: 0.3rem;
 }
 #compose {
+	display: flex;
+	align-items: flex-end;
+	gap: 0.25rem;
 	margin: 0.5rem 0.85rem 0.75rem;
+	padding: 3px;
 	border: 1px solid #d0c6d4;
-	border-radius: 0.65rem;
+	border-radius: 1.45rem;
 	min-width: 0;
-	overflow: hidden;
+	background: white;
 }
 #compose:focus-within {
 	border-color: #93659c;
 }
-#compose label {
-	display: block;
-	font-size: 0.75rem;
-	font-weight: 700;
-	color: var(--muted);
-	padding: 0.45rem 0.63rem 0;
+.screen-reader-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
 }
 #message {
 	display: block;
+	flex: 1 1 auto;
 	width: 100%;
-	min-height: 3.2rem;
-	max-height: 25dvh;
-	padding: 0.3rem 0.65rem;
+	min-width: 0;
+	min-height: 44px;
+	max-height: min(9rem, calc(var(--phone-viewport-height, 100dvh) * 0.28));
+	padding: 10px 0.65rem;
 	border: 0;
-	resize: vertical;
-	background: white;
+	line-height: 1.45;
+	resize: none;
+	background: transparent;
 	color: inherit;
 }
 #message:focus-visible {
-	outline-offset: -2px;
+	outline: none;
 }
-.compose-actions {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 0.4rem;
-	align-items: center;
-	justify-content: flex-end;
-	padding: 0.38rem 0.5rem;
-	background: #faf8fb;
-}
-#compose-help {
-	margin-right: auto;
-	font-size: 0.72rem;
+#message::placeholder {
 	color: var(--muted);
+}
+#compose #post-message {
+	display: grid;
+	place-items: center;
+	flex: 0 0 44px;
+	width: 44px;
+	height: 44px;
+	padding: 0;
+	border-radius: 50%;
+}
+#post-message:disabled {
+	opacity: 1;
+	background: #efebef;
+	color: #706675;
 }
 #create-task,
 #appoint button,
@@ -515,9 +527,35 @@ body:has(#workspace:not([hidden])) #status:not(:empty) {
 	}
 }
 @media (max-width: 650px) {
+	html:has(#workspace:not([hidden])),
+	body:has(#workspace:not([hidden])) {
+		overflow: hidden;
+		overscroll-behavior: none;
+	}
 	#workspace,
 	#workspace:has(#details[hidden]) {
 		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: minmax(0, 1fr);
+		height: var(--phone-viewport-height, 100dvh);
+		padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+			env(safe-area-inset-left);
+	}
+	input,
+	#message {
+		font-size: 16px;
+	}
+	.entry-header {
+		padding-top: calc(0.85rem + env(safe-area-inset-top));
+	}
+	footer {
+		padding-bottom: calc(0.8rem + env(safe-area-inset-bottom));
+	}
+	#compose {
+		margin-inline: 0.55rem;
+	}
+	.room-heading {
+		padding-inline: 0.45rem;
+		gap: 0.35rem;
 	}
 	.mobile-only {
 		display: inline-grid;
@@ -529,7 +567,7 @@ body:has(#workspace:not([hidden])) #status:not(:empty) {
 	#room-sidebar {
 		display: none;
 		position: fixed;
-		inset: 0.6rem auto 0 0;
+		inset: env(safe-area-inset-top) auto env(safe-area-inset-bottom) env(safe-area-inset-left);
 		width: min(85vw, 18rem);
 		z-index: 5;
 	}
@@ -548,8 +586,8 @@ body:has(#workspace:not([hidden])) #status:not(:empty) {
 	#connection {
 		max-width: 4.5rem;
 	}
-	#compose-help {
-		flex-basis: 100%;
+	.details {
+		inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) auto;
 	}
 	#events li {
 		padding-inline: 0.7rem;
