@@ -1,0 +1,37 @@
+[tools]
+node = "26.14.0"
+"npm:cf" = "1.0.0-rc.1"
+actionlint = "1.7.12"
+shellcheck = "0.11.0"
+
+[env]
+NPM_CONFIG_CACHE = "/tmp/iruba-npm-cache"
+CLOUDFLARE_SEND_METRICS = "false"
+CLOUDFLARE_DEV_REGISTRY_PATH = "{{config_root}}/.cloudflare/dev-registry"
+
+[tasks.install]
+run = "npm ci"
+[tasks.dev]
+run = "cf dev --mode development -- --host 127.0.0.1"
+[tasks.build]
+run = "cf build"
+[tasks."test:unit"]
+run = "npx vp test run"
+[tasks."test:e2e"]
+run = "npx playwright test"
+[tasks."test:e2e:install"]
+run = "npx playwright install chromium"
+[tasks.test]
+run = "mise run test:unit && mise run test:e2e"
+[tasks.lint]
+run = "cf workers types && npx tsc --noEmit && npx tsc -p web/tsconfig.json && npx vp lint && npx vp fmt --check"
+[tasks.fmt]
+run = "npx vp fmt"
+[tasks."deploy:dry-run"]
+run = "cf deploy --dry-run"
+[tasks.bootstrap]
+run = "npm install"
+[tasks.seat-key]
+run = "node scripts/seat-key.mjs"
+[tasks."lint:ci"]
+run = "actionlint"

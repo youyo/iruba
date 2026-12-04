@@ -1,0 +1,13 @@
+{
+	"compilerOptions": {
+		"target": "es2024",
+		"lib": ["es2024", "DOM", "DOM.Iterable"],
+		"module": "preserve",
+		"moduleResolution": "bundler",
+		"strict": true,
+		"noEmit": true,
+		"types": [],
+		"skipLibCheck": true
+	},
+	"include": ["app.ts"]
+}
