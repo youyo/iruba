@@ -19,7 +19,7 @@
 	"devDependencies": {
 		"@cloudflare/vite-plugin": "2.0.0-rc.9",
 		"@cloudflare/vitest-plugin": "1.10.3",
-		"@playwright/test": "1.58.2",
+		"@playwright/test": "1.65.2",
 		"@types/node": "26.6.6",
 		"cf": "1.0.0-rc.1",
 		"typescript": "7.0.2",

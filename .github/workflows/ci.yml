@@ -18,6 +18,7 @@ jobs:
       - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac
       - run: mise run install
       - run: mise run test:e2e:install -- --with-deps
+        timeout-minutes: 4
       - run: mise run test
       - run: mise run lint
       - run: mise run lint:ci

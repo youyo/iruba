@@ -137,6 +137,13 @@ test("ブラウザーと MCP が同じログを使い、全投稿・再接続・
 		await page.getByLabel("座席キー").fill(humanKey);
 		await page.getByRole("button", { name: "接続する", exact: true }).click();
 		await expect(page.getByText("自発的に調べます", { exact: true })).toHaveCount(1);
+		await page.screenshot({ path: "test-results/room-desktop.png", fullPage: true });
+		await page.setViewportSize({ width: 390, height: 844 });
+		await expect(page.getByLabel("メッセージ")).toBeVisible();
+		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+			true,
+		);
+		await page.screenshot({ path: "test-results/room-mobile.png", fullPage: true });
 	} finally {
 		await client.close();
 	}

@@ -20,7 +20,7 @@ run = "npx vp test run"
 [tasks."test:e2e"]
 run = "npx playwright test"
 [tasks."test:e2e:install"]
-run = "npx playwright install chromium"
+run = "npx playwright install --only-shell chromium"
 [tasks.test]
 run = "mise run test:unit && mise run test:e2e"
 [tasks.lint]
