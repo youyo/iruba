@@ -47,6 +47,19 @@ function secure(response: Response) {
 	return new Response(response.body, { status: response.status, headers });
 }
 
+// cross-site でも通すのは、静的ページへのトップレベルのページ移動だけ。
+// 他サイトのリンクや Access のログインからの戻りがここに入る。
+function isTopLevelNavigation(request: Request, url: URL) {
+	return (
+		(request.method === "GET" || request.method === "HEAD") &&
+		request.headers.get("Sec-Fetch-Mode") === "navigate" &&
+		request.headers.get("Sec-Fetch-Dest") === "document" &&
+		!request.headers.has("Upgrade") &&
+		!url.pathname.startsWith("/api") &&
+		url.pathname !== "/mcp"
+	);
+}
+
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
 		try {
@@ -55,7 +68,8 @@ export default {
 			const origin = request.headers.get("Origin");
 			if (
 				(origin && origin !== auth.origin) ||
-				request.headers.get("Sec-Fetch-Site") === "cross-site"
+				(request.headers.get("Sec-Fetch-Site") === "cross-site" &&
+					!isTopLevelNavigation(request, url))
 			)
 				return secure(new Response("別 origin からの操作は許可されません", { status: 403 }));
 			if (url.pathname === "/mcp") return secure(await handleMcp(request, env, auth));
